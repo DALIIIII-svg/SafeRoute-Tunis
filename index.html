@@ -80,6 +80,21 @@
   </div>
 
   <div class="card">
+    <h2>Vérifier un trajet</h2>
+    <p class="muted">Cliquez « Départ », puis sur la carte ; puis « Arrivée ». Jusqu'à 3 itinéraires sont comparés pour la pluie choisie ci-dessus.</p>
+    <button class="btn primary" id="btnFrom">🟢 Départ</button>
+    <button class="btn primary" id="btnTo">🏁 Arrivée</button>
+    <button class="btn" id="btnClearRoute">Effacer</button>
+    <div id="routeBox" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Zones prioritaires (hot spots)</h2>
+    <label class="muted"><input type="checkbox" id="hotToggle"> Afficher les hot spots du risque (Getis-Ord Gi*, hexagones de 500 m)</label>
+    <p class="muted" style="margin:6px 0 0">Zones où les routes très exposées se concentrent (confiance 90/95/99 %). 53 des 54 tronçons réellement inondés s'y trouvent.</p>
+  </div>
+
+  <div class="card">
     <h2>Signaler une route inondée</h2>
     <p class="muted">Cliquez sur « Signaler », puis sur la carte. Les signalements restent dans votre navigateur (démo).</p>
     <button class="btn primary" id="btnReport">📍 Signaler</button>
@@ -90,7 +105,7 @@
   <div class="card">
     <h2>Méthode</h2>
     <p class="muted">Chaque tronçon a une <b>susceptibilité</b> (régression logistique entraînée sur 54 tronçons réellement inondés lors de 9 orages, 2018–2026 ; AUC 0,79 en validation orage par orage).
-    Variables : altitude, pente, indice d'humidité topographique (TWI), dépressions, distance aux oueds, lacs, sebkhas et à la mer, bâti, type de route.<br>
+    Hot spots : Getis-Ord Gi* sur hexagones de 500 m. Itinéraires : OSRM (OpenStreetMap).<br>Variables : altitude, pente, indice d'humidité topographique (TWI), dépressions, distance aux oueds, lacs, sebkhas et à la mer, bâti, type de route.<br>
     <b>Règle de pluie</b> : &lt; 20 mm → aucune route ; 20–40 mm → très élevée ; 40–70 mm → + élevée ; &gt; 70 mm → + moyenne.
     La pluie vient du point météo le plus proche (Tunis, Ariana, Manouba, Ben Arous).<br>
     Météo : <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0). Routes : © OpenStreetMap. Altitude : Copernicus GLO-30.<br>
@@ -167,6 +182,7 @@ function setDay(d) {
   if (d === "sim") { const v = +document.getElementById("sim").value; Object.keys(rainNow).forEach(k => rainNow[k] = v); }
   else if (forecast) Object.keys(POINTS).forEach((k, i) => rainNow[k] = forecast[i].daily.precipitation_sum[+d] || 0);
   renderRain(); refresh();
+  if (routes.length) evaluateRoutes();
 }
 document.querySelectorAll("#daySel button").forEach(b => b.onclick = () => setDay(b.dataset.d));
 document.getElementById("sim").oninput = e => { document.getElementById("simVal").textContent = e.target.value; setDay("sim"); };
@@ -187,6 +203,84 @@ fetch("data/segments.geojson").then(r => r.json()).then(gj => {
   loadForecast();
 });
 
+
+// ---------- Hot spots layer (toggle) ----------
+let hotLayer = null;
+const HOT = { "99%":"#8b0000", "95%":"#d7301f", "90%":"#fc8d59" };
+document.getElementById("hotToggle").onchange = async e => {
+  if (e.target.checked) {
+    if (!hotLayer) {
+      const gj = await (await fetch("data/hotspots.geojson")).json();
+      hotLayer = L.geoJSON(gj, { renderer:canvas, style:f => ({ color:HOT[f.properties.c], weight:0.5, fillColor:HOT[f.properties.c], fillOpacity:0.28 }),
+        onEachFeature:(f, l) => l.bindPopup(`<b>Hot spot ${f.properties.c}</b><br>Susceptibilité moyenne des routes : percentile ${f.properties.m}`) });
+    }
+    hotLayer.addTo(map); hotLayer.bringToBack();
+  } else if (hotLayer) map.removeLayer(hotLayer);
+};
+
+// ---------- Safe route checker (OSRM + at-risk segments) ----------
+let pickMode = null, fromPt = null, toPt = null, routeLayer = L.layerGroup().addTo(map), routes = [];
+const mk = { from:null, to:null };
+document.getElementById("btnFrom").onclick = () => { pickMode = "from"; map.getContainer().style.cursor = "crosshair"; };
+document.getElementById("btnTo").onclick = () => { pickMode = "to"; map.getContainer().style.cursor = "crosshair"; };
+document.getElementById("btnClearRoute").onclick = () => { fromPt = toPt = null; routes = []; routeLayer.clearLayers();
+  Object.values(mk).forEach(m => m && map.removeLayer(m)); document.getElementById("routeBox").innerHTML = ""; };
+map.on("click", e => {
+  if (!pickMode) return;
+  const which = pickMode; pickMode = null; map.getContainer().style.cursor = "";
+  if (mk[which]) map.removeLayer(mk[which]);
+  mk[which] = L.marker(e.latlng, { title: which === "from" ? "Départ" : "Arrivée" }).addTo(map);
+  if (which === "from") fromPt = e.latlng; else toPt = e.latlng;
+  if (fromPt && toPt) getRoutes();
+});
+async function getRoutes() {
+  const box = document.getElementById("routeBox"); box.textContent = "Calcul des itinéraires…";
+  const url = `https://router.project-osrm.org/route/v1/driving/${fromPt.lng},${fromPt.lat};${toPt.lng},${toPt.lat}?overview=full&geometries=geojson&alternatives=3`;
+  try { const j = await (await fetch(url)).json(); routes = (j.routes || []).slice(0, 3); evaluateRoutes(); }
+  catch (err) { box.textContent = "Service d'itinéraire indisponible pour le moment."; }
+}
+// local metric projection around Tunis
+const K = { x: 111320 * Math.cos(36.83 * Math.PI / 180), y: 110540 };
+const P = (lon, lat) => [lon * K.x, lat * K.y];
+function distToPolyline(pt, line) {
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const [ax, ay] = line[i-1], [bx, by] = line[i], dx = bx - ax, dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((pt[0]-ax)*dx + (pt[1]-ay)*dy) / (dx*dx + dy*dy || 1)));
+    best = Math.min(best, Math.hypot(pt[0] - (ax + t*dx), pt[1] - (ay + t*dy)));
+  }
+  return best;
+}
+function midOf(f) { const c = f.geometry.type === "LineString" ? f.geometry.coordinates : f.geometry.coordinates[0]; return c[Math.floor(c.length / 2)]; }
+function evaluateRoutes() {
+  routeLayer.clearLayers();
+  const box = document.getElementById("routeBox");
+  if (!routes.length) { box.textContent = "Aucun itinéraire trouvé."; return; }
+  const flaggedF = features.filter(f => flagged(f.properties));
+  routes.forEach(r => {
+    const line = r.geometry.coordinates.map(c => P(c[0], c[1]));
+    const xs = line.map(p => p[0]), ys = line.map(p => p[1]);
+    const [minx, maxx, miny, maxy] = [Math.min(...xs) - 30, Math.max(...xs) + 30, Math.min(...ys) - 30, Math.max(...ys) + 30];
+    r.hits = flaggedF.filter(f => { const m = midOf(f), p = P(m[0], m[1]);
+      return p[0] > minx && p[0] < maxx && p[1] > miny && p[1] < maxy && distToPolyline(p, line) < 20; });
+    r.score = r.hits.reduce((s, f) => s + f.properties.l, 0);
+  });
+  const best = routes.slice().sort((a, b) => a.score - b.score || a.duration - b.duration)[0];
+  routes.forEach(r => {
+    const isBest = r === best;
+    L.geoJSON(r.geometry, { style:{ color:isBest ? "#1f5fae" : "#7b8794", weight:isBest ? 7 : 4, opacity:isBest ? .85 : .6, dashArray:isBest ? null : "6 6" } }).addTo(routeLayer);
+    r.hits.forEach(f => { const m = midOf(f); L.circleMarker([m[1], m[0]], { radius:6, color:"#fff", weight:2, fillColor:COLORS[f.properties.l], fillOpacity:1 })
+      .bindPopup(popup(f.properties)).addTo(routeLayer); });
+  });
+  routeLayer.eachLayer(l => l.bringToFront && l.bringToFront());
+  box.innerHTML = routes.map((r, i) => {
+    const names = [...new Set(r.hits.map(f => f.properties.n).filter(Boolean))].slice(0, 3).join(", ");
+    return `<div style="margin:6px 0;${r === best ? "font-weight:600;color:#1f5fae" : ""}">${r === best ? "✅ Recommandé" : "Itinéraire " + (i + 1)} :
+      ${(r.distance / 1000).toFixed(1)} km · ${Math.round(r.duration / 60)} min ·
+      <span style="color:${r.hits.length ? "#b30000" : "#2e9e5b"}">${r.hits.length} tronçon(s) à risque</span>${names ? "<br><small>" + names + "</small>" : ""}</div>`;
+  }).join("") + `<div style="margin-top:4px"><small>Itinéraires : OSRM / OpenStreetMap (service de démonstration).</small></div>`;
+}
+
 // Citizen reports (stored in this browser only, for the demo)
 const repLayer = L.layerGroup().addTo(map);
 let reports = []; try { reports = JSON.parse(localStorage.getItem("saferoute_reports") || "[]"); } catch (e) {}
@@ -200,7 +294,7 @@ drawReports();
 let picking = false;
 document.getElementById("btnReport").onclick = () => { picking = true; map.getContainer().style.cursor = "crosshair"; };
 map.on("click", e => {
-  if (!picking) return; picking = false; map.getContainer().style.cursor = "";
+  if (!picking || pickMode) return; picking = false; map.getContainer().style.cursor = "";
   const txt = prompt("Décrivez la situation (ex. : 30 cm d'eau, voitures bloquées) :", "") ?? "";
   reports.push({ lat:e.latlng.lat, lon:e.latlng.lng, txt, t:new Date().toLocaleString("fr-FR") });
   try { localStorage.setItem("saferoute_reports", JSON.stringify(reports)); } catch (err) {}
