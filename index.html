@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SafeRoute Tunis — Alerte inondation des routes</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2430; --muted:#667085; --line:#e4e7ec;
+          --vh:#b30000; --h:#f28c28; --m:#f2c53d; --ok:#2e9e5b; --low:#c4c9d2; --accent:#1f5fae; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 20px; background:#14324f; color:#fff; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:19px; margin:0; font-weight:650; }
+  header span { font-size:13px; opacity:.8; }
+  .wrap { display:grid; grid-template-columns: 360px 1fr; height: calc(100vh - 52px); }
+  aside { overflow-y:auto; padding:14px; border-right:1px solid var(--line); background:var(--bg); }
+  #map { height:100%; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; font-weight:600; }
+  .seg { display:flex; gap:6px; flex-wrap:wrap; }
+  .seg button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 10px; font-size:13px; cursor:pointer; }
+  .seg button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .rain { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:10px; }
+  .rain div { background:var(--bg); border-radius:8px; padding:6px; text-align:center; }
+  .rain b { display:block; font-size:18px; }
+  .rain small { color:var(--muted); font-size:11px; }
+  .big { font-size:34px; font-weight:700; line-height:1.1; }
+  .alert { padding:8px 10px; border-radius:8px; font-size:14px; font-weight:600; margin-top:8px; }
+  input[type=range] { width:100%; }
+  .muted { color:var(--muted); font-size:12.5px; line-height:1.45; }
+  .legend i { display:inline-block; width:22px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  .legend div { font-size:13px; margin:3px 0; }
+  ol { padding-left:18px; margin:6px 0 0; } ol li { font-size:13px; margin:3px 0; cursor:pointer; } ol li:hover { color:var(--accent); }
+  .btn { display:inline-block; border:1px solid var(--accent); color:var(--accent); background:#fff; border-radius:6px; padding:6px 10px; font-size:13px; cursor:pointer; text-decoration:none; }
+  .btn.primary { background:var(--accent); color:#fff; }
+  @media (max-width: 800px) { .wrap { grid-template-columns:1fr; height:auto; } #map { height:70vh; } aside { border-right:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SafeRoute Tunis — Alerte inondation des routes</h1>
+  <span>Tunis &amp; Ariana · 10 590 tronçons routiers · prévision Open-Meteo + modèle ML</span>
+</header>
+<div class="wrap">
+<aside>
+  <div class="card">
+    <h2>Pluie prévue (24 h)</h2>
+    <div class="seg" id="daySel">
+      <button data-d="0" class="on">Aujourd'hui</button><button data-d="1">Demain</button><button data-d="2">Après-demain</button><button data-d="sim">Simuler</button>
+    </div>
+    <div id="simBox" style="display:none;margin-top:10px">
+      <label class="muted">Pluie simulée : <b id="simVal">60</b> mm / 24 h</label>
+      <input type="range" id="sim" min="0" max="150" step="5" value="60">
+    </div>
+    <div class="rain" id="rainBox"></div>
+    <div class="muted" id="rainSrc" style="margin-top:6px">Chargement de la prévision…</div>
+  </div>
+
+  <div class="card">
+    <h2>Routes signalées à risque</h2>
+    <div class="big" id="kpi">–</div>
+    <div class="muted" id="kpiSub"></div>
+    <div class="alert" id="alertBox"></div>
+  </div>
+
+  <div class="card legend">
+    <h2>Légende</h2>
+    <div><i style="background:var(--vh);height:6px"></i>Risque d'inondation — susceptibilité très élevée</div>
+    <div><i style="background:var(--h);height:5px"></i>Risque d'inondation — susceptibilité élevée</div>
+    <div><i style="background:var(--m);height:4px"></i>Risque d'inondation — susceptibilité moyenne</div>
+    <div><i style="background:var(--low)"></i>Pas de risque signalé pour cette pluie</div>
+    <div><i style="background:#6a1b9a;height:6px"></i>Inondation déjà observée (2018–2026)</div>
+  </div>
+
+  <div class="card">
+    <h2>Routes les plus exposées</h2>
+    <ol id="topList"></ol>
+  </div>
+
+  <div class="card">
+    <h2>Signaler une route inondée</h2>
+    <p class="muted">Cliquez sur « Signaler », puis sur la carte. Les signalements restent dans votre navigateur (démo).</p>
+    <button class="btn primary" id="btnReport">📍 Signaler</button>
+    <a class="btn" id="surveyLink" href="#" target="_blank" rel="noopener" style="display:none">Formulaire Survey123</a>
+    <div class="muted" id="repCount" style="margin-top:6px"></div>
+  </div>
+
+  <div class="card">
+    <h2>Méthode</h2>
+    <p class="muted">Chaque tronçon a une <b>susceptibilité</b> (régression logistique entraînée sur 54 tronçons réellement inondés lors de 9 orages, 2018–2026 ; AUC 0,79 en validation orage par orage).
+    Variables : altitude, pente, indice d'humidité topographique (TWI), dépressions, distance aux oueds, lacs, sebkhas et à la mer, bâti, type de route.<br>
+    <b>Règle de pluie</b> : &lt; 20 mm → aucune route ; 20–40 mm → très élevée ; 40–70 mm → + élevée ; &gt; 70 mm → + moyenne.
+    La pluie vient du point météo le plus proche (Tunis, Ariana, Manouba, Ben Arous).<br>
+    Météo : <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0). Routes : © OpenStreetMap. Altitude : Copernicus GLO-30.<br>
+    Projet IDS EE02 — SUP'COM.</p>
+  </div>
+</aside>
+<div id="map"></div>
+</div>
+
+<script>
+const POINTS = { W01:{name:"Tunis",lat:36.800,lon:10.180}, W02:{name:"Ariana",lat:36.862,lon:10.198},
+                 W03:{name:"Manouba",lat:36.810,lon:10.100}, W04:{name:"Ben Arous",lat:36.753,lon:10.230} };
+// rain (mm / 24 h) -> lowest susceptibility level flagged (3 = very high, 2 = high, 1 = medium, 4 = none)
+const RULE = [ {min:0,max:20,need:4}, {min:20,max:40,need:3}, {min:40,max:70,need:2}, {min:70,max:1e9,need:1} ];
+const COLORS = { 3:"#b30000", 2:"#f28c28", 1:"#f2c53d" };
+const CLASS = { 3:"Très élevée", 2:"Élevée", 1:"Moyenne", 0:"Faible" };
+const needFor = mm => RULE.find(r => mm >= r.min && mm < r.max).need;
+
+let forecast = null, day = "0", rainNow = {W01:0,W02:0,W03:0,W04:0}, segLayer, features = [];
+const map = L.map("map", { preferCanvas:true }).setView([36.84, 10.19], 12);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"© OpenStreetMap" }).addTo(map);
+const canvas = L.canvas({ padding:0.5 });
+
+function flagged(p) { return p.l >= needFor(rainNow[p.g] || 0); }
+function style(f) {
+  const p = f.properties;
+  if (flagged(p)) return { color:COLORS[p.l], weight:p.l===3?5:p.l===2?4:3, opacity:.95 };
+  if (p.o) return { color:"#6a1b9a", weight:4, opacity:.9 };
+  return { color:"#9aa1ad", weight:1.2, opacity:.55 };
+}
+function popup(p) {
+  const mm = rainNow[p.g] || 0;
+  return `<b>${p.n || "Route sans nom"}</b><br>Susceptibilité : <b>${CLASS[p.l]}</b> (percentile ${p.p})<br>
+          Pluie prévue (${POINTS[p.g].name}) : <b>${mm.toFixed(0)} mm</b><br>
+          État : <b style="color:${flagged(p)?"#b30000":"#2e9e5b"}">${flagged(p)?"Risque d'inondation":"OK"}</b>
+          ${p.o?"<br><i>Inondation déjà observée sur ce tronçon</i>":""}`;
+}
+
+function refresh() {
+  if (!segLayer) return;
+  segLayer.setStyle(style);
+  segLayer.eachLayer(l => { if (flagged(l.feature.properties)) l.bringToFront(); });
+  const fl = features.filter(f => flagged(f.properties));
+  document.getElementById("kpi").textContent = fl.length.toLocaleString("fr-FR");
+  document.getElementById("kpiSub").textContent = `sur ${features.length.toLocaleString("fr-FR")} tronçons (${(fl.length/features.length*100).toFixed(1)} %)`;
+  const maxMm = Math.max(...Object.values(rainNow));
+  const a = document.getElementById("alertBox");
+  if (maxMm < 20) { a.textContent = "✅ Pas d'alerte : pluie inférieure à 20 mm"; a.style.background = "#e6f4ec"; a.style.color = "#1e6b3e"; }
+  else if (maxMm < 40) { a.textContent = "⚠️ Vigilance : routes très exposées concernées"; a.style.background = "#fff4dc"; a.style.color = "#8a5a00"; }
+  else if (maxMm < 70) { a.textContent = "🟠 Alerte : fortes pluies, éviter les routes en rouge et orange"; a.style.background = "#ffe8d6"; a.style.color = "#9a3d00"; }
+  else { a.textContent = "🔴 Alerte maximale : pluie extrême, nombreuses routes à risque"; a.style.background = "#fde2e2"; a.style.color = "#8a0000"; }
+  // Top named roads among flagged ones (one line per road name)
+  const seen = new Set(), top = [];
+  fl.concat(features).filter(f => f.properties.n).sort((x, y) => (flagged(y.properties) - flagged(x.properties)) || (y.properties.p - x.properties.p))
+    .forEach(f => { if (!seen.has(f.properties.n) && top.length < 10) { seen.add(f.properties.n); top.push(f); } });
+  const ol = document.getElementById("topList"); ol.innerHTML = "";
+  top.forEach(f => { const li = document.createElement("li");
+    li.innerHTML = `${f.properties.n} <span class="muted">· ${CLASS[f.properties.l]}${flagged(f.properties)?" · <b style='color:#b30000'>à risque</b>":""}</span>`;
+    li.onclick = () => { const l = segLayer.getLayers().find(x => x.feature === f); map.fitBounds(l.getBounds(), { maxZoom:16 }); l.openPopup(); };
+    ol.appendChild(li); });
+}
+
+function renderRain() {
+  const box = document.getElementById("rainBox"); box.innerHTML = "";
+  Object.entries(POINTS).forEach(([k, v]) => {
+    const mm = rainNow[k] || 0, c = mm >= 70 ? "#b30000" : mm >= 40 ? "#f28c28" : mm >= 20 ? "#c99a00" : "#1d2430";
+    box.insertAdjacentHTML("beforeend", `<div><b style="color:${c}">${mm.toFixed(0)}</b><small>mm · ${v.name}</small></div>`);
+  });
+}
+function setDay(d) {
+  day = d;
+  document.querySelectorAll("#daySel button").forEach(b => b.classList.toggle("on", b.dataset.d === d));
+  document.getElementById("simBox").style.display = d === "sim" ? "block" : "none";
+  if (d === "sim") { const v = +document.getElementById("sim").value; Object.keys(rainNow).forEach(k => rainNow[k] = v); }
+  else if (forecast) Object.keys(POINTS).forEach((k, i) => rainNow[k] = forecast[i].daily.precipitation_sum[+d] || 0);
+  renderRain(); refresh();
+}
+document.querySelectorAll("#daySel button").forEach(b => b.onclick = () => setDay(b.dataset.d));
+document.getElementById("sim").oninput = e => { document.getElementById("simVal").textContent = e.target.value; setDay("sim"); };
+
+async function loadForecast() {
+  const lats = Object.values(POINTS).map(p => p.lat).join(","), lons = Object.values(POINTS).map(p => p.lon).join(",");
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&daily=precipitation_sum&forecast_days=3&timezone=Africa%2FTunis`;
+  try {
+    const r = await fetch(url); const j = await r.json(); forecast = Array.isArray(j) ? j : [j];
+    document.getElementById("rainSrc").textContent = `Prévision Open-Meteo du ${new Date().toLocaleString("fr-FR")}`;
+  } catch (e) { document.getElementById("rainSrc").textContent = "Prévision indisponible : utilisez « Simuler »."; }
+  setDay(day);
+}
+
+fetch("data/segments.geojson").then(r => r.json()).then(gj => {
+  features = gj.features;
+  segLayer = L.geoJSON(gj, { renderer:canvas, style, onEachFeature:(f, l) => l.bindPopup(() => popup(f.properties)) }).addTo(map);
+  loadForecast();
+});
+
+// Citizen reports (stored in this browser only, for the demo)
+const repLayer = L.layerGroup().addTo(map);
+let reports = []; try { reports = JSON.parse(localStorage.getItem("saferoute_reports") || "[]"); } catch (e) {}
+function drawReports() {
+  repLayer.clearLayers();
+  reports.forEach(r => L.circleMarker([r.lat, r.lon], { radius:8, color:"#fff", weight:2, fillColor:"#1f5fae", fillOpacity:1 })
+    .bindPopup(`<b>Signalement citoyen</b><br>${r.txt || "Route inondée"}<br><small>${r.t}</small>`).addTo(repLayer));
+  document.getElementById("repCount").textContent = reports.length ? `${reports.length} signalement(s) sur cette carte` : "";
+}
+drawReports();
+let picking = false;
+document.getElementById("btnReport").onclick = () => { picking = true; map.getContainer().style.cursor = "crosshair"; };
+map.on("click", e => {
+  if (!picking) return; picking = false; map.getContainer().style.cursor = "";
+  const txt = prompt("Décrivez la situation (ex. : 30 cm d'eau, voitures bloquées) :", "") ?? "";
+  reports.push({ lat:e.latlng.lat, lon:e.latlng.lng, txt, t:new Date().toLocaleString("fr-FR") });
+  try { localStorage.setItem("saferoute_reports", JSON.stringify(reports)); } catch (err) {}
+  drawReports();
+});
+// Survey123 link: set SURVEY_URL once the form is published
+const SURVEY_URL = "";
+if (SURVEY_URL) { const a = document.getElementById("surveyLink"); a.href = SURVEY_URL; a.style.display = "inline-block"; }
+</script>
+</body>
+</html>
