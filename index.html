@@ -277,8 +277,8 @@ function evaluateRoutes() {
     const names = [...new Set(r.hits.map(f => f.properties.n).filter(Boolean))].slice(0, 3).join(", ");
     return `<div style="margin:6px 0;${r === best ? "font-weight:600;color:#1f5fae" : ""}">${r === best ? "✅ Recommandé" : "Itinéraire " + (i + 1)} :
       ${(r.distance / 1000).toFixed(1)} km · ${Math.round(r.duration / 60)} min ·
-      <span style="color:${r.hits.length ? "#b30000" : "#2e9e5b"}">${r.hits.length} tronçon(s) à risque</span>${names ? "<br><small>" + names + "</small>" : ""}</div>`;
-  }).join("") + `<div style="margin-top:4px"><small>Itinéraires : OSRM / OpenStreetMap (service de démonstration).</small></div>`;
+      <span style="color:${r.hits.length ? "#b30000" : "#2e9e5b"}">${r.hits.length} tronçon(s) à risque</span>${r.hits.length ? "<br><small>dont " + [3,2,1].map(l => r.hits.filter(f => f.properties.l === l).length + " " + CLASS[l].toLowerCase()).join(" · ") + "</small>" : ""}${names ? "<br><small>" + names + "</small>" : ""}</div>`;
+  }).join("") + `<div style="margin-top:4px"><small>Recommandé = risque pondéré le plus faible (très élevée ×3, élevée ×2, moyenne ×1), puis le plus rapide.</small><br><small>Itinéraires : OSRM / OpenStreetMap (service de démonstration).</small></div>`;
 }
 
 // Citizen reports (stored in this browser only, for the demo)
