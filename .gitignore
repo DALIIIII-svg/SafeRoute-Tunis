@@ -1,0 +1,7 @@
+out/
+raw/*.tif
+raw/osm/*.shp
+raw/osm/*.dbf
+*.zip.part
+__pycache__/
+*.lock

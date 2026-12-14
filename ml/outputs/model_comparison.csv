@@ -1,0 +1,6 @@
+model,AUC (mean over storms),AUC (weighted),Recall top 10%,Recall top 20%
+Logistic regression,0.824,0.793,0.315,0.537
+Random Forest,0.747,0.747,0.315,0.426
+XGBoost,0.743,0.711,0.259,0.37
+Baseline: risk_score (Phase 2 weights),0.603,0.68,0.296,0.444
+Baseline: JRC river depth only,0.386,0.429,0.019,0.056
